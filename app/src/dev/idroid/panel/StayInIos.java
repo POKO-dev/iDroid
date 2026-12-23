@@ -48,11 +48,13 @@ final class StayInIos extends FrameLayout {
     private final ActivityManager manager;
     private final Runnable changed;
     private final Handle handle;
+    private final FrameLayout guest;
     private final View shade;
     private final ScrollView menu;
     private final TextView status;
     private final Button action, close;
     private final Rect safe = new Rect();
+    private int touchTop, touchBottom;
     private boolean enabled, configured, resumed;
     private Runnable afterExit;
     private final SessionPinning pin = new SessionPinning();
@@ -85,7 +87,10 @@ final class StayInIos extends FrameLayout {
         enabled |= manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_PINNED;
         // A gesture belongs to either the handle or iOS, including its later fingers.
         setMotionEventSplittingEnabled(false);
-        addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        guest = new FrameLayout(activity);
+        guest.setMotionEventSplittingEnabled(false);
+        guest.addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        addView(guest, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         shade = new View(activity);
         shade.setBackgroundColor(ui.bg);
         shade.setAlpha(0.25f);
@@ -213,6 +218,20 @@ final class StayInIos extends FrameLayout {
 
     boolean protecting() {
         return enabled && (pin.pinned || pin.pending || pin.ending || !pin.released);
+    }
+
+    boolean guestTakesEdges() {
+        return available() && protecting() && !showAndroidBars();
+    }
+
+    private void layoutGuest() {
+        boolean protectedEdges = guestTakesEdges();
+        // Keep the visible iOS rims away from Android's gesture zones. Coordinate
+        // remapping cannot recover a swipe Android cancels before iOS receives it.
+        // Leave a small landing area even when hidden bars report zero insets.
+        int minimum = ui.dp(24);
+        guest.setPadding(0, protectedEdges ? Math.max(minimum, touchTop) : 0,
+                0, protectedEdges ? Math.max(minimum, touchBottom) : 0);
     }
 
     private boolean available() {
@@ -380,6 +399,7 @@ final class StayInIos extends FrameLayout {
 
     private void refresh() {
         persist();
+        layoutGuest();
         boolean visible = enabled && available();
         handle.setVisibility(visible ? VISIBLE : GONE);
         if (!visible) {
@@ -450,6 +470,11 @@ final class StayInIos extends FrameLayout {
                     WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             android.graphics.Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
             safe.set(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
+            android.graphics.Insets touch = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.systemGestures()
+                            | WindowInsets.Type.mandatorySystemGestures() | WindowInsets.Type.displayCutout());
+            touchTop = touch.top;
+            touchBottom = touch.bottom;
         } else {
             safe.set(insets.getStableInsetLeft(), insets.getStableInsetTop(),
                     insets.getStableInsetRight(), insets.getStableInsetBottom());
@@ -460,7 +485,16 @@ final class StayInIos extends FrameLayout {
                 safe.right = Math.max(safe.right, cutout.getSafeInsetRight());
                 safe.bottom = Math.max(safe.bottom, cutout.getSafeInsetBottom());
             }
+            touchTop = safe.top;
+            touchBottom = safe.bottom;
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.graphics.Insets gestures = insets.getSystemGestureInsets();
+                android.graphics.Insets mandatory = insets.getMandatorySystemGestureInsets();
+                touchTop = Math.max(touchTop, Math.max(gestures.top, mandatory.top));
+                touchBottom = Math.max(touchBottom, Math.max(gestures.bottom, mandatory.bottom));
+            }
         }
+        layoutGuest();
         requestLayout();
         return super.onApplyWindowInsets(insets);
     }
