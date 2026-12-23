@@ -103,6 +103,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final SharedPreferences phoneDisplayPrefs;
     private volatile boolean pixelPerfect;
     private volatile boolean aboveNavigationBar;
+    private boolean sessionGestureEdges;
     private boolean nativeSizeLayout;  // guarded by lock, with screen
     private final SharedPreferences.OnSharedPreferenceChangeListener phoneDisplayChanged = (prefs, key) -> {
         if (key == null || PhoneDisplay.PIXEL_PERFECT.equals(key)) refreshPixelPerfect(prefs);
@@ -2056,6 +2057,39 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         return android.os.Build.VERSION.SDK_INT >= 34 ? e.getHistoricalEventTimeNanos(h) : e.getHistoricalEventTime(h) * 1000000L;
     }
 
+    void setSessionGestureEdges(boolean enabled) {
+        if (sessionGestureEdges == enabled) return;
+        cancelTouches();
+        sessionGestureEdges = enabled;
+        requestApplyInsets();
+    }
+
+    /** Android can retain its edge touch zones even while screen pinning hides its bars. */
+    private float sessionRimBand(float band, boolean top) {
+        if (!sessionGestureEdges) return band;
+        android.view.WindowInsets insets = getRootWindowInsets();
+        if (insets == null) return band;
+        int reserved;
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets edges = insets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.systemGestures()
+                            | android.view.WindowInsets.Type.mandatorySystemGestures()
+                            | android.view.WindowInsets.Type.systemBars()
+                            | android.view.WindowInsets.Type.displayCutout());
+            reserved = top ? edges.top : edges.bottom;
+        } else {
+            reserved = top ? insets.getStableInsetTop() : insets.getStableInsetBottom();
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.graphics.Insets gestures = insets.getSystemGestureInsets();
+                reserved = Math.max(reserved, top ? gestures.top : gestures.bottom);
+            }
+        }
+        int[] location = new int[2];
+        getLocationInWindow(location);
+        int outside = top ? location[1] : getRootView().getHeight() - location[1] - getHeight();
+        return PhoneDisplay.rimBand(band, reserved, outside, getHeight());
+    }
+
     /**
      * Of a finger's first sample: the top or bottom edge where it came down this close to it.
      * iOS goes Home, opens Control Center and so on only for a finger that comes in over the
@@ -2072,17 +2106,18 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         android.util.DisplayMetrics m = getResources().getDisplayMetrics();
         float dpi = m.ydpi >= 100 && m.ydpi <= 1000 ? m.ydpi : m.densityDpi;  // some report no ydpi
         float band = RIM_MM / 25.4f * dpi;
+        float topBand = sessionRimBand(band, true), bottomBand = sessionRimBand(band, false);
         synchronized (lock) {
             if (nativeSizeLayout) {
-                return PhoneDisplay.snapToHostRim(py, getHeight(), screen.top, screen.bottom, band);
+                return PhoneDisplay.snapToHostRim(py, getHeight(), screen.top, screen.bottom, topBand, bottomBand);
             }
             // An iPad's panel ends in the middle of this screen, with nothing of the glass's
             // edge about it: a finger comes down there where it is, on the Dock, and only an
             // edge of the panel that is this screen's own (the panel made larger) is a rim.
-            boolean bottomRim = zoomButton == null || screen.bottom >= getHeight() - band;
-            boolean topRim = zoomButton == null || screen.top <= band;
-            if (bottomRim && py >= screen.bottom - band) return screen.bottom;
-            if (topRim && py <= screen.top + band) return screen.top;
+            boolean bottomRim = zoomButton == null || screen.bottom >= getHeight() - bottomBand;
+            boolean topRim = zoomButton == null || screen.top <= topBand;
+            if (bottomRim && py >= screen.bottom - bottomBand) return screen.bottom;
+            if (topRim && py <= screen.top + topBand) return screen.top;
             return py;
         }
     }

@@ -237,6 +237,10 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   the exit, with a retry if it fails. An optional three-second Volume Down hold uses
   the same exit. Task-scoped state survives activity recreation; Android remains the
   authority on pinning. Administrator locks are left to the device administrator.
+  While active, Android bar and gesture-room preferences are temporarily suspended.
+  iOS edge swipes include Android's reserved touch insets, so a swipe starting just
+  inside them still reaches the guest rim. Taps keep their original coordinates.
+  Leaving the mode restores the saved bar and gesture-room preferences.
   `scripts/test-panel.sh` checks the state transitions without a device or firmware.
 - **Mac menus (`MacMenuBar.java`).** In either direct mode tap a menu title, then tap
   an item. In full screen, tap the top edge once to reveal the menu bar first. The Aqua

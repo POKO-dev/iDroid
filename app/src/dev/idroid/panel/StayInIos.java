@@ -203,6 +203,7 @@ final class StayInIos extends FrameLayout {
     void modeChanged() {
         if (!available()) exitKey.cancel();
         refresh();
+        changed.run();
         checkSoon();
     }
 

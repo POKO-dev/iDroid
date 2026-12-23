@@ -124,9 +124,19 @@ final class PhoneDisplay {
 
     /** Snap an initial contact at the host rim to the corresponding edge of a 1:1 frame. */
     static float snapToHostRim(float y, int hostHeight, float top, float bottom, float band) {
-        if (y >= hostHeight - band) return bottom;
-        if (y <= band) return top;
+        return snapToHostRim(y, hostHeight, top, bottom, band, band);
+    }
+
+    static float snapToHostRim(float y, int hostHeight, float top, float bottom,
+                             float topBand, float bottomBand) {
+        if (y >= hostHeight - bottomBand) return bottom;
+        if (y <= topBand) return top;
         return y;
+    }
+
+    /** Include the reserved host edge inside this view, without counting parent padding twice. */
+    static float rimBand(float band, int reserved, int outside, int hostHeight) {
+        return Math.min(hostHeight / 2f, band + Math.max(0, reserved - Math.max(0, outside)));
     }
 
     private static final class Args {

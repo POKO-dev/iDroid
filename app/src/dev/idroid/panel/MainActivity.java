@@ -822,6 +822,11 @@ public final class MainActivity extends Activity {
         volumeKeys.cancel();
     }
 
+    private boolean sessionTakesEdges() {
+        return session != null && session.protecting() && !session.showAndroidBars()
+                && !isInMultiWindowMode() && !isInPictureInPictureMode();
+    }
+
     /**
      * Whether the picture leaves a strip at the top to Android (a phone's setting, off by default).
      * With the picture to the very edge, Android's status bar swipe and its top-edge touch zone can
@@ -830,7 +835,7 @@ public final class MainActivity extends Activity {
      * at most, plus 4: a touch on the picture's own edge is iOS's, one in the strip Android's.
      */
     private boolean leavesRoomAtTop() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return !sessionTakesEdges() && Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(STATUS_ROOM, false);
     }
 
@@ -839,7 +844,7 @@ public final class MainActivity extends Activity {
      * while keeping Android's navigation bar hidden (API 30+, phone, off by default).
      */
     private boolean leavesRoomAtBottom() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return !sessionTakesEdges() && Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
                 && !keepsNavigationBar()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(BOTTOM_ROOM, false);
     }
@@ -850,7 +855,7 @@ public final class MainActivity extends Activity {
      * reveal Android's bar instead (three-button navigation, or gestures on some devices).
      */
     private boolean keepsNavigationBar() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return !sessionTakesEdges() && Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
     }
 
@@ -920,6 +925,7 @@ public final class MainActivity extends Activity {
 
     /** Sticky immersive fullscreen: edge swipes reveal transient bars instead of exiting immediately. */
     private void applyImmersiveMode() {
+        if (panel != null) panel.setSessionGestureEdges(sessionTakesEdges());
         if (isFinishing() || isInPictureInPictureMode()) return;
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);

@@ -69,6 +69,21 @@ public final class RimTouchTest extends RimTouch {
         if (!move(1, 540, 2900)) throw new AssertionError("past the slop");
         expect("d1@30:540,3120 ", false);
 
+        // Stay in iOS includes Android's reserved edge zones in the rim band.
+        // Only the swipe's origin moves to the guest edge; nearby taps stay exact.
+        begin(0, 31, 900, 150, 0, 24, true);
+        if (!move(0, 900, 240)) throw new AssertionError("pinned Control Center swipe");
+        expect("d0@31:900,0 ", false);
+        begin(0, 32, 300, 150, 0, 24, true);
+        lift(0);
+        expect("d0@32:300,150 u0 ", false);
+        begin(1, 33, 540, 2250, 2400, 24, true);
+        if (!move(1, 540, 2100)) throw new AssertionError("pinned Home swipe");
+        expect("d1@33:540,2400 ", false);
+        begin(1, 34, 540, 2250, 2400, 24, true);
+        lift(1);
+        expect("d1@34:540,2250 u1 ", false);
+
         // Held still: a press where it is once the timer runs out; nothing more after.
         begin(0, 40, 100, 40, 0, 24, true);
         timeout();

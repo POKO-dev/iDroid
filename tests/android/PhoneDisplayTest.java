@@ -212,6 +212,23 @@ public final class PhoneDisplayTest {
             throw new AssertionError("touches at the host rim reach the frame edge");
         if (PhoneDisplay.snapToHostRim(2613, 2712, 3, 2709, band) != 2613)
             throw new AssertionError("the band starts at the host edge with thin black bars");
+        // A pinned host may still reserve 96 px at the top and 128 px at the bottom.
+        // Contacts just inside those zones must begin at the guest's rim, even at 1:1 size.
+        float topBand = 96 + band, bottomBand = 128 + band;
+        if (PhoneDisplay.snapToHostRim(150, 2400, 300, 2100, topBand, bottomBand) != 300
+                || PhoneDisplay.snapToHostRim(2250, 2400, 300, 2100, topBand, bottomBand) != 2100)
+            throw new AssertionError("pinned host edge zones must not hide guest gestures");
+        if (PhoneDisplay.snapToHostRim(1200, 2400, 300, 2100, topBand, bottomBand) != 1200
+                || PhoneDisplay.snapToHostRim(200, 2400, 300, 2100, topBand, bottomBand) != 200)
+            throw new AssertionError("independent edge bands must leave content alone");
+        if (PhoneDisplay.rimBand(90, 128, 0, 2400) != 218
+                || PhoneDisplay.rimBand(90, 128, 64, 2400) != 154
+                || PhoneDisplay.rimBand(90, 128, 140, 2400) != 90)
+            throw new AssertionError("count only the reserved area inside the panel");
+        if (PhoneDisplay.rimBand(90, 128, -10, 2400) != 218
+                || PhoneDisplay.rimBand(90, 128, 0, 200) != 100
+                || PhoneDisplay.rimBand(90, 0, 0, 2400) != 90)
+            throw new AssertionError("edge bands must stay bounded and handle absent insets");
     }
 
     private static void navigationBar() {
