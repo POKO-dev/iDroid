@@ -4,14 +4,14 @@
     <string name="stay_in_ios">Stay in iOS</string>
     <string name="stay_in_ios_detail">Keep Android navigation out of the way. Swipe the side handle for controls. Android will ask to pin iDroid when you return to iOS.</string>
     <string name="session_title">Session controls</string>
-    <string name="session_active">Stay in iOS is on. Show Android controls to leave without stopping iOS.</string>
+    <string name="session_active">Stay in iOS is on. Exit this mode to use Android navigation while iOS keeps running.</string>
     <string name="session_inactive">Protection is off. Android navigation is available.</string>
     <string name="session_waiting">Confirm screen pinning in Android to stay in iOS.</string>
     <string name="session_leaving">Returning control to Android…</string>
     <string name="session_not_pinned">Screen pinning did not start. You can try again below.</string>
-    <string name="session_unpin_android">Use Android\'s unpin gesture to leave this pinned session.</string>
+    <string name="session_exit_failed">Screen pinning has not ended. Tap Retry to exit.</string>
     <string name="session_managed">Android navigation is controlled by the device administrator.</string>
-    <string name="session_show_android">Show Android controls</string>
+    <string name="session_show_android">Exit Stay in iOS</string>
     <string name="session_close">Close</string>
     <string name="session_handle_active">Session controls. Stay in iOS is on.</string>
     <string name="session_handle_inactive">Session controls. Protection is off.</string>
@@ -19,4 +19,7 @@
     <string name="session_move_up">Move handle up</string>
     <string name="session_move_down">Move handle down</string>
     <string name="session_move_side">Move handle to the other side</string>
+    <string name="session_retry">Retry</string>
+    <string name="session_volume_exit">Hold Volume Down to exit</string>
+    <string name="session_volume_exit_detail">Hold Volume Down for three seconds to leave Stay in iOS. Short presses still change volume.</string>
 </resources>

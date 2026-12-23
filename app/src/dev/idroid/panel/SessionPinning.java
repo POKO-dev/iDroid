@@ -9,12 +9,30 @@ final class SessionPinning {
     static final long SETTLE_MS = 1000;
     enum Change { NONE, CONFIRMED, UNPINNED, DECLINED, EXIT_FAILED }
 
-    boolean attempted, pending, ending, ownsPin, pinned, released;
+    boolean attempted, pending, ending, ownsPin, pinned, released, exitRequested;
     long requestAt;
     private long focusedAt = -1;
 
+    int snapshot() {
+        return (attempted ? 1 : 0) | (pending ? 2 : 0) | (ending ? 4 : 0)
+                | (ownsPin ? 8 : 0) | (pinned ? 16 : 0) | (released ? 32 : 0)
+                | (exitRequested ? 64 : 0);
+    }
+
+    void restore(int state, long requested) {
+        attempted = (state & 1) != 0;
+        pending = (state & 2) != 0;
+        ending = (state & 4) != 0;
+        ownsPin = (state & 8) != 0;
+        pinned = (state & 16) != 0;
+        released = (state & 32) != 0;
+        exitRequested = (state & 64) != 0;
+        requestAt = requested;
+        focusedAt = -1;
+    }
+
     void reset() {
-        attempted = pending = ending = ownsPin = pinned = released = false;
+        attempted = pending = ending = ownsPin = pinned = released = exitRequested = false;
         requestAt = 0;
         focusedAt = -1;
     }
@@ -23,6 +41,7 @@ final class SessionPinning {
         attempted = pending = true;
         ending = false;
         released = false;
+        exitRequested = false;
         requestAt = now;
         focusedAt = now;
     }
@@ -33,12 +52,13 @@ final class SessionPinning {
     }
 
     void release() {
-        attempted = released = true;
+        attempted = released = exitRequested = true;
         pending = ending = pinned = ownsPin = false;
     }
 
     void beginRelease(long now) {
-        attempted = released = ending = true;
+        attempted = ending = exitRequested = true;
+        released = false;
         pending = false;
         requestAt = now;
     }
@@ -53,19 +73,21 @@ final class SessionPinning {
                 return Change.UNPINNED;
             }
             if (focused && now - requestAt >= 3 * SETTLE_MS) {
-                ending = released = false;
+                ending = false;
                 return Change.EXIT_FAILED;
             }
             return Change.NONE;
         }
-        if (pending && pinned) {
-            ownsPin = state == PINNED;
+        if (pinned && (pending || !wasPinned)) {
+            // A vendor may publish pinning even after the confirmation timed out.
+            // A stale local flag must never make the native exit unreachable.
+            ownsPin = attempted && state == PINNED;
             pending = false;
+            released = false;
             return Change.CONFIRMED;
         }
         if (wasPinned && !pinned) {
-            ownsPin = pending = false;
-            released = true;
+            release();
             return Change.UNPINNED;
         }
         // Pinning starts asynchronously. Time spent reading Android's prompt is not

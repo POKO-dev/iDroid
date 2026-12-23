@@ -90,6 +90,52 @@ public final class SessionPinningTest {
                 "A cancelled prompt is still recognized after the settle interval");
         check(pin.released && pin.attempted && !pin.ownsPin,
                 "A cancelled prompt must not repin or claim ownership");
+        pin.reset();
+        pin.request(100);
+        pin.observe(SessionPinning.NONE, true, 1100);
+        check(pin.released, "A cancelled confirmation leaves navigation available");
+        check(pin.observe(SessionPinning.PINNED, true, 5000) == SessionPinning.Change.CONFIRMED,
+                "A very late native pin is still recognized after the timeout");
+        check(pin.pinned && !pin.released, "Never report protection off while Android remains pinned");
+        pin.beginRelease(5001);
+        check(pin.exitRequested && !pin.released, "Requesting exit does not claim native exit succeeded");
+        check(pin.observe(SessionPinning.PINNED, true, 8001) == SessionPinning.Change.EXIT_FAILED,
+                "A stalled native exit offers a retry");
+        check(pin.exitRequested && !pin.ending && !pin.released,
+                "An exit timeout keeps Android bars available without claiming success");
+        pin.beginRelease(8100);
+        check(pin.observe(SessionPinning.NONE, true, 8200) == SessionPinning.Change.UNPINNED,
+                "Retry can complete a previously failed native exit");
+        check(pin.exitRequested && pin.released && pin.attempted,
+                "A completed retry cannot silently request pinning again");
+
+        pin.request(9000);
+        pin.observe(SessionPinning.PINNED, true, 9001);
+        SessionPinning restored = new SessionPinning();
+        restored.restore(pin.snapshot(), pin.requestAt);
+        check(restored.pinned && restored.ownsPin && restored.attempted,
+                "A recreated activity remembers its active session");
+        check(restored.requestAt == 9000, "Restoration retains the original request time");
+        restored.beginRelease(9100);
+        pin.restore(restored.snapshot(), restored.requestAt);
+        check(pin.ending && pin.exitRequested && !pin.released,
+                "Recreation during native exit keeps the pending exit reachable");
+        pin.observe(SessionPinning.NONE, true, 9200);
+        restored.restore(pin.snapshot(), pin.requestAt);
+        check(restored.released && restored.exitRequested && !restored.pending,
+                "Recreation after exit does not arm another confirmation");
+        check(restored.observe(SessionPinning.NONE, true, 15000) == SessionPinning.Change.NONE,
+                "A restored exit stays finished when focus returns");
+
+        pin.reset();
+        pin.request(100);
+        restored.restore(pin.snapshot(), pin.requestAt);
+        check(restored.observe(SessionPinning.NONE, true, 10000) == SessionPinning.Change.NONE,
+                "Restored confirmation gets a fresh focus settle interval");
+        check(restored.observe(SessionPinning.PINNED, true, 10001) == SessionPinning.Change.CONFIRMED,
+                "A restored pending confirmation can still succeed");
+        restored.observe(SessionPinning.NONE, true, 11000);
+        check(restored.released && restored.exitRequested, "A native unpin also restores Android navigation");
         System.out.println("Session pinning: " + checks + " checks passed");
     }
 }

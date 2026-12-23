@@ -13,7 +13,9 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -29,7 +31,8 @@ import java.util.Collections;
 
 /** The iOS session's edge handle and its user-approved Android screen pinning. */
 final class StayInIos extends FrameLayout {
-    static final String PREF = "stay-in-ios";
+    static final String PREF = MainActivity.PIN_SCREEN;
+    static final String VOLUME_EXIT = "session-volume-exit";
     private static final String RIGHT = "session-handle-right", POSITION = "session-handle-position";
     private static final String SAVED = "stay-in-ios-state";
     private static final long FADE_DELAY_MS = 5000, CHECK_DELAY_MS = 1000;
@@ -38,16 +41,20 @@ final class StayInIos extends FrameLayout {
     private final MainActivity activity;
     private final PanelView panel;
     private final Ui ui;
-    private final SharedPreferences prefs;
+    private final SharedPreferences prefs, journal;
+    private final int boot;
+    private int persistedState = -1;
+    private long persistedRequestAt = -1;
     private final ActivityManager manager;
     private final Runnable changed;
     private final Handle handle;
     private final View shade;
     private final ScrollView menu;
     private final TextView status;
-    private final Button action;
+    private final Button action, close;
     private final Rect safe = new Rect();
-    private boolean enabled, resumed;
+    private boolean enabled, configured, resumed;
+    private Runnable afterExit;
     private final SessionPinning pin = new SessionPinning();
     private boolean right;
     private float position;
@@ -61,19 +68,21 @@ final class StayInIos extends FrameLayout {
         ui = new Ui(activity);
         prefs = activity.getSharedPreferences("panel", Context.MODE_PRIVATE);
         manager = activity.getSystemService(ActivityManager.class);
-        enabled = prefs.getBoolean(PREF, false);
+        migratePreferences(activity);
+        journal = activity.getSharedPreferences("session-state", Context.MODE_PRIVATE);
+        boot = Settings.Global.getInt(activity.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
+        configured = enabled = prefs.getBoolean(PREF, false);
         right = prefs.getBoolean(RIGHT, true);
         position = clamp(prefs.getFloat(POSITION, 0.35f));
         Bundle state = saved == null ? null : saved.getBundle(SAVED);
         if (state != null) {
-            pin.attempted = state.getBoolean("attempted");
-            pin.pending = state.getBoolean("pending");
-            pin.ending = state.getBoolean("ending");
-            pin.ownsPin = state.getBoolean("owns-pin");
-            pin.pinned = state.getBoolean("pinned");
-            pin.released = state.getBoolean("released");
-            pin.requestAt = state.getLong("request-at");
+            pin.restore(state.getInt("state"), state.getLong("request-at"));
+        } else if (journal.getInt("task", -1) == activity.getTaskId()
+                && journal.getInt("boot", -2) == boot) {
+            pin.restore(journal.getInt("state", 0), journal.getLong("request-at", 0));
         }
+        // Android, rather than a restored ownership flag, decides whether this task can unpin.
+        enabled |= manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_PINNED;
         // A gesture belongs to either the handle or iOS, including its later fingers.
         setMotionEventSplittingEnabled(false);
         addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
@@ -98,7 +107,7 @@ final class StayInIos extends FrameLayout {
         if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
         status = ui.text(body, "", 14, ui.textSecondary, 8);
         action = ui.button(body, "", v -> {
-            if (pin.pinned) leave();
+            if (pin.pinned || pin.exitRequested && !pin.released) leave();
             else {
                 closeMenu();
                 request();
@@ -106,7 +115,7 @@ final class StayInIos extends FrameLayout {
         });
         action.setSingleLine(false);
         action.setLayoutParams(new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        Button close = ui.button(body, activity.getString(R.string.session_close), v -> closeMenu());
+        close = ui.button(body, activity.getString(R.string.session_close), v -> closeMenu());
         close.setSingleLine(false);
         menu.addView(body);
         addView(menu, new LayoutParams(ui.dp(320), LayoutParams.WRAP_CONTENT));
@@ -120,42 +129,50 @@ final class StayInIos extends FrameLayout {
         return Float.isNaN(n) ? 0.35f : Math.max(0, Math.min(1, n));
     }
 
+    static void migratePreferences(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        if (prefs.contains("stay-in-ios")) {
+            prefs.edit().putBoolean(PREF, prefs.getBoolean(PREF, false)
+                    || prefs.getBoolean("stay-in-ios", false)).remove("stay-in-ios").apply();
+        }
+    }
+
+    private void persist() {
+        int state = pin.snapshot();
+        if (state == persistedState && pin.requestAt == persistedRequestAt) return;
+        journal.edit().putInt("task", activity.getTaskId()).putInt("boot", boot)
+                .putInt("state", state).putLong("request-at", pin.requestAt).apply();
+        persistedState = state;
+        persistedRequestAt = pin.requestAt;
+    }
+
     void save(Bundle out) {
         Bundle state = new Bundle();
-        state.putBoolean("attempted", pin.attempted);
-        state.putBoolean("pending", pin.pending);
-        state.putBoolean("ending", pin.ending);
-        state.putBoolean("owns-pin", pin.ownsPin);
-        state.putBoolean("pinned", pin.pinned);
-        state.putBoolean("released", pin.released);
+        state.putInt("state", pin.snapshot());
         state.putLong("request-at", pin.requestAt);
         out.putBundle(SAVED, state);
+        persist();
     }
 
     void resume() {
         resumed = true;
         boolean now = prefs.getBoolean(PREF, false);
-        if (!now && pin.ownsPin) {
-            if (manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_NONE) {
-                pin.reset();
-            } else {
-                // Keep an exit reachable until Android has actually finished unpinning.
+        if (now != configured) {
+            configured = now;
+            if (now) {
                 enabled = true;
-                if (!pin.ending) {
-                    if (stopPin()) pin.beginRelease(SystemClock.uptimeMillis());
-                    else problem = R.string.session_unpin_android;
-                }
-                refresh();
-                checkSoon();
+                if (!pin.pinned) pin.reset();
+                problem = 0;
+            } else if (pin.pinned || pin.pending || manager.getLockTaskModeState()
+                    == ActivityManager.LOCK_TASK_MODE_PINNED) {
+                leave();
+            } else {
+                enabled = false;
+                pin.release();
                 changed.run();
-                return;
             }
         }
-        if (now != enabled) {
-            enabled = now;
-            pin.reset();
-            problem = 0;
-        }
+        if (!prefs.getBoolean(VOLUME_EXIT, false)) exitKey.cancel();
         refresh();
         checkSoon();
         handle.wake();
@@ -163,9 +180,10 @@ final class StayInIos extends FrameLayout {
 
     void pause() {
         resumed = false;
+        exitKey.cancel();
         pin.focusChanged(false, SystemClock.uptimeMillis());
         removeCallbacks(check);
-        closeMenu();
+        hideMenu();
         handle.cancelGesture();
         handle.rest();
     }
@@ -176,22 +194,24 @@ final class StayInIos extends FrameLayout {
             handle.wake();
             checkSoon();
         } else if (!focused) {
+            exitKey.cancel();
             handle.cancelGesture();
             handle.rest();
         }
     }
 
     void modeChanged() {
+        if (!available()) exitKey.cancel();
         refresh();
         checkSoon();
     }
 
     boolean showAndroidBars() {
-        return enabled && pin.released;
+        return enabled && (pin.released || pin.exitRequested);
     }
 
     boolean protecting() {
-        return enabled && !pin.released;
+        return enabled && (pin.pinned || pin.pending || pin.ending || !pin.released);
     }
 
     private boolean available() {
@@ -207,40 +227,96 @@ final class StayInIos extends FrameLayout {
     private final Runnable check = new Runnable() {
         @Override public void run() {
             if (!enabled || !resumed) return;
-            SessionPinning.Change result = pin.observe(manager.getLockTaskModeState(),
+            int state = manager.getLockTaskModeState();
+            SessionPinning.Change result = pin.observe(state,
                     activity.hasWindowFocus(), SystemClock.uptimeMillis());
             if (result == SessionPinning.Change.CONFIRMED) {
                 problem = 0;
+                changed.run();
+                if (pin.exitRequested && state == ActivityManager.LOCK_TASK_MODE_PINNED) leave();
             } else if (result == SessionPinning.Change.UNPINNED) {
-                // A system unpin is deliberate too: do not immediately ask to pin again.
                 problem = 0;
-                if (!prefs.getBoolean(PREF, false)) {
-                    enabled = false;
-                    pin.reset();
-                }
                 changed.run();
             } else if (result == SessionPinning.Change.DECLINED) {
                 problem = R.string.session_not_pinned;
                 changed.run();
                 openMenu();
             } else if (result == SessionPinning.Change.EXIT_FAILED) {
-                problem = R.string.session_unpin_android;
+                problem = R.string.session_exit_failed;
                 changed.run();
                 openMenu();
             }
             refresh();
-            if (!pin.attempted && !pin.released && available() && activity.hasWindowFocus()) request();
+            if (!pin.pinned && !pin.pending && !pin.ending && afterExit != null
+                    && available() && activity.hasWindowFocus()) {
+                Runnable next = afterExit;
+                afterExit = null;
+                hideMenu();
+                next.run();
+            }
+            if (configured && !pin.attempted && !pin.released && available()
+                    && activity.hasWindowFocus()) request();
             removeCallbacks(this);
             if (enabled && resumed) postDelayed(this, CHECK_DELAY_MS);
         }
     };
+
+    void toggle() {
+        enabled = true;
+        if (isPinned() || pin.pending) leave();
+        else request();
+    }
+
+    private boolean isPinned() {
+        return manager.getLockTaskModeState() != ActivityManager.LOCK_TASK_MODE_NONE;
+    }
+
+    void leaveThen(Runnable next) {
+        if (!isPinned() && !pin.pending) {
+            pin.release();
+            refresh();
+            changed.run();
+            next.run();
+            return;
+        }
+        afterExit = next;
+        leave();
+    }
+
+    private final SessionExitKey exitKey = new SessionExitKey() {
+        @Override void delay(boolean start) {
+            removeCallbacks(this);
+            if (start) postDelayed(this, HOLD_MS);
+        }
+        @Override void exit() {
+            if (!enabled || !available() || !activity.hasWindowFocus()) {
+                cancel();
+                return;
+            }
+            activity.cancelVolumeKeys();
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            leave();
+        }
+    };
+
+    boolean volumeKey(KeyEvent event) {
+        int key = event.getKeyCode();
+        if (key != KeyEvent.KEYCODE_VOLUME_DOWN && key != KeyEvent.KEYCODE_VOLUME_UP) return false;
+        if (!enabled || !prefs.getBoolean(VOLUME_EXIT, false)) {
+            exitKey.cancel();
+            return false;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return false;
+        return exitKey.handle(key == KeyEvent.KEYCODE_VOLUME_UP,
+                event.getAction() == KeyEvent.ACTION_DOWN, event.isCanceled());
+    }
 
     private void request() {
         if (!enabled || !available() || !activity.hasWindowFocus()) return;
         KeyguardManager keyguard = activity.getSystemService(KeyguardManager.class);
         if (keyguard != null && keyguard.isKeyguardLocked()) return;
         pin.attempted = true;
-        pin.released = false;
+        pin.released = pin.exitRequested = false;
         problem = 0;
         int state = manager.getLockTaskModeState();
         if (state != ActivityManager.LOCK_TASK_MODE_NONE) {
@@ -266,9 +342,9 @@ final class StayInIos extends FrameLayout {
     }
 
     private boolean stopPin() {
-        if (!pin.ownsPin) return manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_NONE;
         try {
-            // Do not stop a task controlled by a device administrator or another owner.
+            // An explicit user exit may recover from lost state. Android enforces the
+            // caller's task/UID ownership; administrator locks are never stopped here.
             int state = manager.getLockTaskModeState();
             if (state == ActivityManager.LOCK_TASK_MODE_PINNED) {
                 activity.stopLockTask();
@@ -286,22 +362,27 @@ final class StayInIos extends FrameLayout {
     }
 
     private void leave() {
-        if (!stopPin()) {
-            problem = R.string.session_unpin_android;
-            refresh();
-            return;
-        }
+        enabled = true;
+        panel.cancelTouches();
+        panel.backEnd(false);
         pin.beginRelease(SystemClock.uptimeMillis());
         problem = 0;
-        closeMenu();
-        changed.run();
+        changed.run();  // Stop re-hiding Android bars even if native unpinning needs a retry.
+        openMenu();
+        if (!stopPin()) {
+            pin.ending = false;
+            problem = R.string.session_exit_failed;
+        }
+        refresh();
+        checkSoon();
     }
 
     private void refresh() {
+        persist();
         boolean visible = enabled && available();
         handle.setVisibility(visible ? VISIBLE : GONE);
         if (!visible) {
-            closeMenu();
+            hideMenu();
             handle.cancelGesture();
             handle.rest();
         }
@@ -310,12 +391,14 @@ final class StayInIos extends FrameLayout {
                 : pin.ending ? R.string.session_leaving : pin.pending ? R.string.session_waiting
                 : pin.pinned ? R.string.session_active : R.string.session_inactive;
         status.setText(message);
-        action.setText(pin.pinned ? R.string.session_show_android : R.string.stay_in_ios);
+        action.setText(problem == R.string.session_exit_failed ? R.string.session_retry
+                : pin.pinned ? R.string.session_show_android : R.string.stay_in_ios);
+        close.setEnabled(!pin.ending);
         action.setEnabled(!managed && !pin.pending && !pin.ending);
         handle.setContentDescription(activity.getString(managed ? R.string.session_managed
                 : pin.pinned ? R.string.session_handle_active : R.string.session_handle_inactive));
         if (Build.VERSION.SDK_INT >= 29) handle.updateExclusion();
-        panel.reserveSessionGestureSpace(visible && !right ? handle.getMeasuredHeight() : 0);
+        panel.reserveSessionGestureSpace(visible ? handle.getMeasuredHeight() : 0, right);
     }
 
     private void openMenu() {
@@ -338,18 +421,25 @@ final class StayInIos extends FrameLayout {
 
     boolean closeMenu() {
         if (!menuOpen()) return false;
+        if (pin.ending) return true;
+        hideMenu();
+        return true;
+    }
+
+    private void hideMenu() {
         shade.setVisibility(GONE);
         menu.setVisibility(GONE);
         getChildAt(0).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         handle.wake();
-        return true;
     }
 
     @Override protected void onDetachedFromWindow() {
+        afterExit = null;
         removeCallbacks(check);
         handle.cancelGesture();
         handle.rest();
-        panel.reserveSessionGestureSpace(0);
+        exitKey.cancel();
+        panel.reserveSessionGestureSpace(0, right);
         super.onDetachedFromWindow();
     }
 
@@ -400,8 +490,8 @@ final class StayInIos extends FrameLayout {
                 getHeight() - safe.bottom - ui.dp(16) - menu.getMeasuredHeight()));
         menu.layout(menuX, menuY, menuX + menu.getMeasuredWidth(), menuY + menu.getMeasuredHeight());
         if (Build.VERSION.SDK_INT >= 29) handle.updateExclusion();
-        panel.reserveSessionGestureSpace(handle.getVisibility() == VISIBLE && !right
-                ? handle.getMeasuredHeight() : 0);
+        panel.reserveSessionGestureSpace(handle.getVisibility() == VISIBLE
+                ? handle.getMeasuredHeight() : 0, right);
     }
 
     private final class Handle extends View {
