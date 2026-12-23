@@ -135,8 +135,10 @@ final class PhoneDisplay {
     }
 
     /** Include the reserved host edge inside this view, without counting parent padding twice. */
-    static float rimBand(float band, int reserved, int outside, int hostHeight) {
-        return Math.min(hostHeight / 2f, band + Math.max(0, reserved - Math.max(0, outside)));
+    static float rimBand(float band, int reserved, int minimum, int outside, int hostHeight) {
+        int padding = Math.max(0, outside);
+        return Math.min(hostHeight / 2f,
+                Math.max(band + Math.max(0, reserved - padding), minimum - padding));
     }
 
     private static final class Args {

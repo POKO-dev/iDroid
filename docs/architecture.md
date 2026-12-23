@@ -238,8 +238,11 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   the same exit. Task-scoped state survives activity recreation; Android remains the
   authority on pinning. Administrator locks are left to the device administrator.
   While active, Android bar and gesture-room preferences are temporarily suspended.
-  iOS edge swipes include Android's reserved touch insets, so a swipe starting just
-  inside them still reaches the guest rim. Taps keep their original coordinates.
+  iOS edge swipes include Android's reserved touch insets, with a minimum 48 dp
+  starting band when pinned because hidden bars can under-report their touch area.
+  This changes touch mapping, not the guest viewport or resolution. Taps keep their
+  original coordinates. Gestures intercepted before Android dispatches them to the
+  app cannot be forwarded; a swipe must start inside the app's delivered touch area.
   Leaving the mode restores the saved bar and gesture-room preferences.
   `scripts/test-panel.sh` checks the state transitions without a device or firmware.
 - **Mac menus (`MacMenuBar.java`).** In either direct mode tap a menu title, then tap

@@ -221,14 +221,27 @@ public final class PhoneDisplayTest {
         if (PhoneDisplay.snapToHostRim(1200, 2400, 300, 2100, topBand, bottomBand) != 1200
                 || PhoneDisplay.snapToHostRim(200, 2400, 300, 2100, topBand, bottomBand) != 200)
             throw new AssertionError("independent edge bands must leave content alone");
-        if (PhoneDisplay.rimBand(90, 128, 0, 2400) != 218
-                || PhoneDisplay.rimBand(90, 128, 64, 2400) != 154
-                || PhoneDisplay.rimBand(90, 128, 140, 2400) != 90)
+        if (PhoneDisplay.rimBand(90, 128, 0, 0, 2400) != 218
+                || PhoneDisplay.rimBand(90, 128, 0, 64, 2400) != 154
+                || PhoneDisplay.rimBand(90, 128, 0, 140, 2400) != 90)
             throw new AssertionError("count only the reserved area inside the panel");
-        if (PhoneDisplay.rimBand(90, 128, -10, 2400) != 218
-                || PhoneDisplay.rimBand(90, 128, 0, 200) != 100
-                || PhoneDisplay.rimBand(90, 0, 0, 2400) != 90)
+        if (PhoneDisplay.rimBand(90, 128, 0, -10, 2400) != 218
+                || PhoneDisplay.rimBand(90, 128, 0, 0, 200) != 100
+                || PhoneDisplay.rimBand(90, 0, 0, 0, 2400) != 90)
             throw new AssertionError("edge bands must stay bounded and handle absent insets");
+        // The 1440x3200 device delivered starts 110-130 px from the bottom,
+        // beyond its reported rim band. A 48 dp fallback at density 3.75
+        // includes those starts without moving the frame or a keyboard-space tap.
+        float hiddenBand = PhoneDisplay.rimBand(90, 0, 180, 0, 3200);
+        if (PhoneDisplay.snapToHostRim(3070, 3200, 0, 3200, hiddenBand) != 3200
+                || PhoneDisplay.snapToHostRim(3090, 3200, 0, 3200, hiddenBand) != 3200
+                || PhoneDisplay.snapToHostRim(2852, 3200, 0, 3200, hiddenBand) != 2852)
+            throw new AssertionError("delivered swipes with hidden-bar insets");
+        if (PhoneDisplay.rimBand(90, 0, 180, 60, 3200) != 120
+                || PhoneDisplay.rimBand(90, 128, 180, 0, 3200) != 218
+                || PhoneDisplay.rimBand(90, 0, 180, 0, 200) != 100
+                || PhoneDisplay.rimBand(20, 0, 180, 0, 3200) != 180)
+            throw new AssertionError("fallback respects padding, larger insets and small windows");
     }
 
     private static void navigationBar() {

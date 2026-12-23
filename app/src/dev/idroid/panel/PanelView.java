@@ -135,6 +135,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final int MAX_FINGERS = 5;
     /** How near the top or bottom edge, in mm of this screen's glass, a finger comes down to be taken for one coming in over it. */
     private static final float RIM_MM = 5f;
+    /** Landing space beyond the physical rim when hidden Android bars under-report their touch area. */
+    private static final float SESSION_EDGE_START_DP = 48f;
     /** A finger down in a rim's band: a swipe in over the edge or a tap where it is (RimTouch, #2525). Main thread. */
     private final RimTouch rim = new RimTouch() {
         @Override void down(int finger, long nanos, float x, float y) {
@@ -2068,16 +2070,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private float sessionRimBand(float band, boolean top) {
         if (!sessionGestureEdges) return band;
         android.view.WindowInsets insets = getRootWindowInsets();
-        if (insets == null) return band;
-        int reserved;
-        if (Build.VERSION.SDK_INT >= 30) {
+        int reserved = 0;
+        if (insets != null && Build.VERSION.SDK_INT >= 30) {
             android.graphics.Insets edges = insets.getInsetsIgnoringVisibility(
                     android.view.WindowInsets.Type.systemGestures()
                             | android.view.WindowInsets.Type.mandatorySystemGestures()
                             | android.view.WindowInsets.Type.systemBars()
                             | android.view.WindowInsets.Type.displayCutout());
             reserved = top ? edges.top : edges.bottom;
-        } else {
+        } else if (insets != null) {
             reserved = top ? insets.getStableInsetTop() : insets.getStableInsetBottom();
             if (Build.VERSION.SDK_INT >= 29) {
                 android.graphics.Insets gestures = insets.getSystemGestureInsets();
@@ -2087,7 +2088,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int[] location = new int[2];
         getLocationInWindow(location);
         int outside = top ? location[1] : getRootView().getHeight() - location[1] - getHeight();
-        return PhoneDisplay.rimBand(band, reserved, outside, getHeight());
+        // Hidden bars can intercept the physical rim while reporting small insets.
+        // Keep a touch-sized starting band inside the full-screen picture.
+        int minimum = Math.round(SESSION_EDGE_START_DP * getResources().getDisplayMetrics().density);
+        return PhoneDisplay.rimBand(band, reserved, minimum, outside, getHeight());
     }
 
     /**
