@@ -869,6 +869,8 @@ public final class SettingsActivity extends Activity {
         else if (titleRes == R.string.ipa_history) summaryRes = R.string.ipa_history_detail;
         else if (titleRes == R.string.nav_title) summaryRes = R.string.nav_detail;
         else if (titleRes == R.string.nav_button) summaryRes = R.string.nav_button_detail;
+        else if (titleRes == R.string.stay_in_ios) summaryRes = R.string.stay_in_ios_detail;
+        else if (titleRes == R.string.session_volume_exit) summaryRes = R.string.session_volume_exit_detail;
         else if (titleRes == R.string.clip_title) summaryRes = R.string.clip_detail;
         else if (titleRes == R.string.net_check) summaryRes = R.string.net_check_detail;
         else if (titleRes == R.string.settings_camera) summaryRes = R.string.settings_camera_detail;
@@ -1152,6 +1154,15 @@ public final class SettingsActivity extends Activity {
 
         // CONTROLS
         if (available(Page.CONTROLS)) {
+            if (phone || current == Device.PAD) {
+                indexSetting(R.string.stay_in_ios,
+                        "pin screen lock task side handle gestures 固定屏幕 侧边 手势", Page.CONTROLS,
+                        R.drawable.ic_ui_home_controls, purple);
+                if (getSharedPreferences("panel", MODE_PRIVATE).getBoolean(StayInIos.PREF, false))
+                    indexSetting(R.string.session_volume_exit,
+                            "exit volume down hold 音量 退出", Page.CONTROLS,
+                            R.drawable.ic_ui_home_controls, purple);
+            }
             if (phone) {
                 indexSetting(R.string.nav_title,
                         "quick actions floating navigation 快捷操作 悬浮导航", Page.CONTROLS,
@@ -1179,9 +1190,6 @@ public final class SettingsActivity extends Activity {
                 }
                 indexSetting(R.string.settings_right_edge_home,
                         "right edge back gesture home 右边缘 返回 手势 主屏幕", Page.CONTROLS,
-                        R.drawable.ic_ui_home_controls, purple);
-                indexSetting(R.string.settings_pin_screen,
-                        "pin screen lock task block gestures 固定屏幕 屏蔽手势", Page.CONTROLS,
                         R.drawable.ic_ui_home_controls, purple);
                 indexSetting(R.string.stop_on_remove,
                         "recent tasks swipe close 最近任务 划掉 关闭", Page.CONTROLS,
@@ -1760,13 +1768,19 @@ public final class SettingsActivity extends Activity {
                         prefs.edit().putBoolean(MainActivity.RIGHT_EDGE_HOME, checked).apply();
                         button.post(this::render);
                     });
-            boolean pinScreen = prefs.getBoolean(MainActivity.PIN_SCREEN, false);
-            ui.switchRow(g, getString(R.string.settings_pin_screen),
-                    getString(pinScreen ? R.string.settings_pin_screen_on : R.string.settings_pin_screen_off),
-                    pinScreen, (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.PIN_SCREEN, checked).apply();
+        }
+        if (current == Device.PHONE || current == Device.PAD) {
+            StayInIos.migratePreferences(this);
+            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
+            boolean on = prefs.getBoolean(StayInIos.PREF, false);
+            ui.switchRow(g, getString(R.string.stay_in_ios), getString(R.string.stay_in_ios_detail), on,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean(StayInIos.PREF, checked).apply();
                         button.post(this::render);
                     });
+            if (on) ui.switchRow(g, getString(R.string.session_volume_exit),
+                    getString(R.string.session_volume_exit_detail), prefs.getBoolean(StayInIos.VOLUME_EXIT, false),
+                    (button, checked) -> prefs.edit().putBoolean(StayInIos.VOLUME_EXIT, checked).apply());
         }
         if (current == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);

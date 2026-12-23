@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private int appliedThemeMode = ThemePrefs.SYSTEM;
     private GuestQuickActions quickActions;
     private PerformanceOverlay performance;
+    private StayInIos session;
     private HomeReady homeReady;
     private OrientationLockSync orientationLock;
     private int appliedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -459,6 +460,13 @@ public final class MainActivity extends Activity {
             else content = Build.VERSION.SDK_INT >= 30 ? aboveNavigationBar(panel) : panel;
             if (tv) content = withTvControls(panel, content);
         }
+        if (device == Device.PHONE || device == Device.PAD) {
+            session = new StayInIos(this, panel, content, savedInstanceState, () -> {
+                applyImmersiveMode();
+                updatePip();
+            });
+            content = session;
+        }
         root.addView(content, new android.widget.FrameLayout.LayoutParams(
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT));
@@ -508,6 +516,7 @@ public final class MainActivity extends Activity {
 
     /** A completed back with no left-edge gesture closes macOS IME, takes iOS Home, or leaves the app. */
     private void backWithoutGesture() {
+        if (session != null && session.closeMenu()) return;
         if (macControls != null && macControls.isBarOpen()) {
             macControls.closeBar();
             return;
@@ -529,6 +538,7 @@ public final class MainActivity extends Activity {
      * not known, so nothing is done rather than a Home that a swipe from the left did not ask for.
      */
     private void backUnseen() {
+        if (session != null && session.closeMenu()) return;
         if (tv && panel.showsIos()) {
             panel.tvPress(TvRemote.BACK);
             return;
@@ -593,7 +603,8 @@ public final class MainActivity extends Activity {
                         int swipeEdge = e.getSwipeEdge();
                         boolean left = swipeEdge == BackEvent.EDGE_LEFT;
                         boolean rightForIos = swipeEdge == BackEvent.EDGE_RIGHT && rightEdgeForwardsToIos(MainActivity.this);
-                        fromEdge = !mac && (left || rightForIos);
+                        fromEdge = !mac && (session == null || !session.menuOpen())
+                                && (left || rightForIos);
                         float[] at = inPanel(e);
                         following = fromEdge && panel.backStart(at[0], at[1], rightForIos);
                     }
@@ -616,6 +627,7 @@ public final class MainActivity extends Activity {
                     public void onBackInvoked() {
                         boolean wasFollowing = following, wasFromEdge = fromEdge;
                         following = fromEdge = false;
+                        if (session != null && session.closeMenu()) return;
                         if (wasFollowing) panel.backEnd(true);
                         // An edge swipe meant for iOS that iOS did not take is no Home either.
                         else if (!wasFromEdge || !panel.showsIos()) backWithoutGesture();
@@ -673,6 +685,7 @@ public final class MainActivity extends Activity {
         // A physical keyboard's Back and volume keys belong to that keyboard, not
         // the host navigation bar or the phone's volume rocker.
         if (!watch && !mac && link != null && (gamepad.key(e) || panel.mouseKey(e) || link.keyboard.key(e))) return true;
+        if (session != null && session.volumeKey(e)) return true;
         // Before Android 13 back is a key (from 13 on, onCreate's callback has it), with nothing
         // of the gesture before its end.
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
@@ -776,7 +789,6 @@ public final class MainActivity extends Activity {
     static final String BOTTOM_ROOM = "bottom-gesture-room";
     static final String RIGHT_EDGE_HOME = "right-edge-home";
     static final String PIN_SCREEN = "pin-screen";
-    private boolean pinAttemptedThisResume;
 
     /**
      * Single shared policy for right-edge gesture handling and exclusion: a right-edge swipe is
@@ -790,40 +802,24 @@ public final class MainActivity extends Activity {
                 && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, true);
     }
 
-    private boolean wantsScreenPin() {
-        return Device.current(this) == Device.PHONE
-                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, false);
-    }
-
-    /** Whether Android Screen Pinning (Lock Task Mode) is currently active for this task. */
+    /** Whether Android reports screen pinning or an administrator lock. */
     boolean isScreenPinned() {
         android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
         return am != null && am.getLockTaskModeState() != android.app.ActivityManager.LOCK_TASK_MODE_NONE;
     }
 
-    /** Unpins if pinned so separate-affinity activities like SettingsActivity can launch. */
-    void unpinIfPinned() {
-        if (!isScreenPinned()) return;
-        try {
-            stopLockTask();
-        } catch (IllegalStateException | SecurityException e) {
-            android.util.Log.w("iDroid", "stopLockTask failed", e);
-        }
+    /** Settings opens only after Android has confirmed that this task is unpinned. */
+    void afterUnpin(Runnable action) {
+        if (session != null) session.leaveThen(action);
+        else if (!isScreenPinned()) action.run();
     }
 
-    /** Toggles Android Screen Pinning to block Android Home, Recents, and notification shade swipes. */
     void toggleScreenPin() {
-        if (isScreenPinned()) {
-            unpinIfPinned();
-            return;
-        }
-        try {
-            startLockTask();
-        } catch (IllegalStateException | SecurityException e) {
-            android.util.Log.w("iDroid", "startLockTask unavailable", e);
-            android.widget.Toast.makeText(this, R.string.nav_pin_unavailable,
-                    android.widget.Toast.LENGTH_LONG).show();
-        }
+        if (session != null) session.toggle();
+    }
+
+    void cancelVolumeKeys() {
+        volumeKeys.cancel();
     }
 
     /**
@@ -866,7 +862,7 @@ public final class MainActivity extends Activity {
         root.addView(panel);
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             float density = getResources().getDisplayMetrics().density;
-            android.graphics.Insets nav = keepsNavigationBar()
+            android.graphics.Insets nav = (keepsNavigationBar() || (session != null && session.showAndroidBars()))
                     ? insets.getInsets(WindowInsets.Type.navigationBars()) : android.graphics.Insets.NONE;
             int top = 0;
             if (leavesRoomAtTop()) {
@@ -899,6 +895,7 @@ public final class MainActivity extends Activity {
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
             if (hasWindowFocus() && !isInMultiWindowMode()
+                    && (session == null || !session.showAndroidBars())
                     && (insets.isVisible(WindowInsets.Type.statusBars())
                         || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars())))
                     && !insets.isVisible(WindowInsets.Type.ime())) {
@@ -924,11 +921,32 @@ public final class MainActivity extends Activity {
     /** Sticky immersive fullscreen: edge swipes reveal transient bars instead of exiting immediately. */
     private void applyImmersiveMode() {
         if (isFinishing() || isInPictureInPictureMode()) return;
-        setImmersive(true);
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
+        if (session != null && session.showAndroidBars()) {
+            showSystemBars();
+            return;
+        }
+        setImmersive(true);
         if (Build.VERSION.SDK_INT >= 30) applyImmersiveApi30();
         else applyImmersiveLegacy();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void showSystemBars() {
+        setImmersive(false);
+        View decor = getWindow().getDecorView();
+        decor.setSystemUiVisibility(decor.getSystemUiVisibility()
+                & ~(View.SYSTEM_UI_FLAG_IMMERSIVE | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION));
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
+                controller.show(WindowInsets.Type.systemBars());
+            }
+        }
+        decor.requestApplyInsets();
     }
 
     @android.annotation.TargetApi(30)
@@ -1047,7 +1065,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean wantsPip() {
-        return Device.current(this) == Device.PHONE && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+        return Device.current(this) == Device.PHONE && (session == null || !session.protecting())
+                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
     }
 
     // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
@@ -1136,6 +1155,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
+        if (session != null) session.modeChanged();
         // 画中画和窗口焦点回调的顺序因系统而异，缩小时立即停止采集。
         if (mic != null) mic.focus(!small && resumed && hasWindowFocus());
         bluetooth.focus(resumed && hasWindowFocus() && !small);
@@ -1162,6 +1182,12 @@ public final class MainActivity extends Activity {
                 syncPerformanceOverlay(false);
             }
         }
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean multi, Configuration config) {
+        super.onMultiWindowModeChanged(multi, config);
+        if (session != null) session.modeChanged();
     }
 
     @Override
@@ -1223,6 +1249,7 @@ public final class MainActivity extends Activity {
             return;
         }
         resumed = true;
+        if (session != null) session.resume();
         refreshPowerState();
         bluetooth.focus(hasWindowFocus() && !isInPictureInPictureMode());
         syncGuestDisplay();
@@ -1260,12 +1287,13 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(android.os.Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean("pending_quick_actions", pendingQuickActions || recreatePendingQuickActions);
+        if (session != null) session.save(out);
     }
 
     @Override
     protected void onPause() {
         resumed = false;
-        pinAttemptedThisResume = false;
+        if (session != null) session.pause();
         bluetooth.focus(false);
         returnKey.cancel();
         inputFocus(false);
@@ -1294,6 +1322,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (session != null) session.focusChanged(hasFocus);
         View decor = getWindow().peekDecorView();
         if (mic != null) mic.focus(resumed && hasFocus && !isInPictureInPictureMode());
         bluetooth.focus(resumed && hasFocus && !isInPictureInPictureMode());
@@ -1307,14 +1336,6 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
-            if (wantsScreenPin() && !pinAttemptedThisResume && !isScreenPinned() && !isInPictureInPictureMode()) {
-                pinAttemptedThisResume = true;
-                try {
-                    startLockTask();
-                } catch (IllegalStateException | SecurityException e) {
-                    android.util.Log.w("iDroid", "auto startLockTask unavailable", e);
-                }
-            }
         } else {
             returnKey.cancel();
             volumeKeys.cancel();

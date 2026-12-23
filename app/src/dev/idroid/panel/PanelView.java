@@ -244,6 +244,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // link's frames, a watch, no link). Main thread's; the link's reads it and posts back.
     private volatile long laidOutSize;
     private final RectF screen = new RectF();
+    private int sessionLeftSpace, sessionRightSpace;
     private int exclusionWidth, exclusionHeight;  // main thread: last bounds sent to gesture exclusion
     private int exclusionLeftW, exclusionRightW;
     private boolean exclusionRightEdge;
@@ -604,6 +605,16 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    /** Leave room for the side handle within Android's per-edge exclusion allowance. */
+    void reserveSessionGestureSpace(int pixels, boolean right) {
+        int leftSpace = right ? 0 : pixels, rightSpace = right ? pixels : 0;
+        if (leftSpace == sessionLeftSpace && rightSpace == sessionRightSpace) return;
+        sessionLeftSpace = leftSpace;
+        sessionRightSpace = rightSpace;
+        exclusionActive = false;
+        refreshGestureExclusion();
+    }
+
     /**
      * Excludes 200 dp (Android's per-edge cap) along the left edge — and along the right edge
      * where the user turned right-edge-to-Home off — from Android system Back gestures while iOS is
@@ -638,7 +649,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int minW = (int) Math.ceil(GESTURE_EXCLUSION_WIDTH_DP * density);
         int leftW = Math.min(width / 2, Math.max(minW, sysLeft));
         int rightW = Math.min(width / 2, Math.max(minW, sysRight));
-        int exclH = Math.min(height, (int) (GESTURE_EXCLUSION_HEIGHT_DP * density));
+        int allowance = (int) (GESTURE_EXCLUSION_HEIGHT_DP * density);
+        int exclH = Math.min(height, Math.max(0, allowance - sessionLeftSpace));
+        int rightH = Math.min(height, Math.max(0, allowance - sessionRightSpace));
         if (leftW <= 0 || exclH <= 0) return;
         boolean excludeRight = MainActivity.rightEdgeForwardsToIos(getContext());
         if (exclusionActive && width == exclusionWidth && height == exclusionHeight
@@ -654,7 +667,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         int exclTop = Math.max(0, Math.min(height - exclH, Math.round(height * 0.55f - exclH / 2f)));
         java.util.ArrayList<Rect> rects = new java.util.ArrayList<>(excludeRight ? 2 : 1);
         rects.add(new Rect(0, exclTop, leftW, exclTop + exclH));
-        if (excludeRight && rightW > 0) rects.add(new Rect(width - rightW, exclTop, width, exclTop + exclH));
+        if (excludeRight && rightW > 0 && rightH > 0) {
+            int rightTop = Math.max(0, Math.min(height - rightH, Math.round(height * 0.55f - rightH / 2f)));
+            rects.add(new Rect(width - rightW, rightTop, width, rightTop + rightH));
+        }
         setSystemGestureExclusionRects(rects);
     }
 

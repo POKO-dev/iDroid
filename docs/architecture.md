@@ -229,6 +229,15 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   switches between **Trackpad** and the last direct mode without rebooting.
   When macOS is shown on an external display, the device running the app acts as a trackpad
   regardless of this setting.
+- **Session controls (`StayInIos.java`).** Settings → Navigation and input offers
+  **Stay in iOS** for iPhone and iPad. It uses the existing screen-pinning preference,
+  asks for Android's confirmation, and adds a movable side handle which dims after
+  five seconds. **Exit Stay in iOS** requests native unpinning and restores Android
+  navigation without stopping the guest. The panel stays open until Android confirms
+  the exit, with a retry if it fails. An optional three-second Volume Down hold uses
+  the same exit. Task-scoped state survives activity recreation; Android remains the
+  authority on pinning. Administrator locks are left to the device administrator.
+  `scripts/test-panel.sh` checks the state transitions without a device or firmware.
 - **Mac menus (`MacMenuBar.java`).** In either direct mode tap a menu title, then tap
   an item. In full screen, tap the top edge once to reveal the menu bar first. The Aqua
   agent checks the on-screen menu bar bounds on demand. Only a short tap on a visible
