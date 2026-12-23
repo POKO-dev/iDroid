@@ -9,6 +9,7 @@
     <string name="session_leaving">正在恢复安卓控制…</string>
     <string name="session_not_pinned">屏幕固定未启动。可以在下方重试。</string>
     <string name="session_unpin_android">请使用安卓的取消固定手势退出当前固定会话。</string>
+    <string name="session_managed">安卓导航由设备管理员控制。</string>
     <string name="session_show_android">显示安卓控制栏</string>
     <string name="session_close">关闭</string>
     <string name="session_handle_active">会话控制。已开启“停留在 iOS”。</string>

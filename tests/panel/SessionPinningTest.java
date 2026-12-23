@@ -69,6 +69,27 @@ public final class SessionPinningTest {
         pin.reset();
         check(!pin.attempted && !pin.pending && !pin.ownsPin && !pin.pinned && !pin.released,
                 "Turning the preference back on starts a fresh session");
+
+        pin.request(100);
+        pin.observe(SessionPinning.NONE, false, 10000);
+        check(pin.observe(SessionPinning.NONE, true, 10001) == SessionPinning.Change.NONE,
+                "Returning from the confirmation must allow time for Android to publish its state");
+        check(pin.pending && !pin.released, "Keep a delayed confirmation pending after focus returns");
+        check(pin.observe(SessionPinning.PINNED, true, 10100) == SessionPinning.Change.CONFIRMED,
+                "Recognize pinning that starts just after the confirmation closes");
+        check(pin.ownsPin && !pin.released, "A delayed confirmation must still allow the app to unpin");
+
+        pin.reset();
+        pin.request(20000);
+        pin.focusChanged(false, 20001);
+        pin.focusChanged(true, 23000);
+        check(pin.observe(SessionPinning.NONE, true, 23000) == SessionPinning.Change.NONE,
+                "Focus callbacks must catch a prompt that opens and closes between polls");
+        check(pin.pending, "Brief prompts still get the full settle interval");
+        check(pin.observe(SessionPinning.NONE, true, 24000) == SessionPinning.Change.DECLINED,
+                "A cancelled prompt is still recognized after the settle interval");
+        check(pin.released && pin.attempted && !pin.ownsPin,
+                "A cancelled prompt must not repin or claim ownership");
         System.out.println("Session pinning: " + checks + " checks passed");
     }
 }

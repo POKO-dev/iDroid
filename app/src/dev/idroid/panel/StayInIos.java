@@ -163,6 +163,7 @@ final class StayInIos extends FrameLayout {
 
     void pause() {
         resumed = false;
+        pin.focusChanged(false, SystemClock.uptimeMillis());
         removeCallbacks(check);
         closeMenu();
         handle.cancelGesture();
@@ -170,6 +171,7 @@ final class StayInIos extends FrameLayout {
     }
 
     void focusChanged(boolean focused) {
+        pin.focusChanged(focused, SystemClock.uptimeMillis());
         if (focused && resumed) {
             handle.wake();
             checkSoon();
@@ -303,13 +305,15 @@ final class StayInIos extends FrameLayout {
             handle.cancelGesture();
             handle.rest();
         }
-        int message = problem != 0 ? problem : pin.ending ? R.string.session_leaving : pin.pending ? R.string.session_waiting
+        boolean managed = manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_LOCKED;
+        int message = managed ? R.string.session_managed : problem != 0 ? problem
+                : pin.ending ? R.string.session_leaving : pin.pending ? R.string.session_waiting
                 : pin.pinned ? R.string.session_active : R.string.session_inactive;
         status.setText(message);
         action.setText(pin.pinned ? R.string.session_show_android : R.string.stay_in_ios);
-        action.setEnabled(!pin.pending && !pin.ending);
-        handle.setContentDescription(activity.getString(pin.pinned
-                ? R.string.session_handle_active : R.string.session_handle_inactive));
+        action.setEnabled(!managed && !pin.pending && !pin.ending);
+        handle.setContentDescription(activity.getString(managed ? R.string.session_managed
+                : pin.pinned ? R.string.session_handle_active : R.string.session_handle_inactive));
         if (Build.VERSION.SDK_INT >= 29) handle.updateExclusion();
         panel.reserveSessionGestureSpace(visible && !right ? handle.getMeasuredHeight() : 0);
     }
@@ -317,6 +321,7 @@ final class StayInIos extends FrameLayout {
     private void openMenu() {
         if (!enabled || !available()) return;
         panel.cancelTouches();
+        panel.backEnd(false);
         getChildAt(0).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         shade.setVisibility(VISIBLE);
         menu.setVisibility(VISIBLE);

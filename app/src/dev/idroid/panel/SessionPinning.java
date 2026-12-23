@@ -11,10 +11,12 @@ final class SessionPinning {
 
     boolean attempted, pending, ending, ownsPin, pinned, released;
     long requestAt;
+    private long focusedAt = -1;
 
     void reset() {
         attempted = pending = ending = ownsPin = pinned = released = false;
         requestAt = 0;
+        focusedAt = -1;
     }
 
     void request(long now) {
@@ -22,6 +24,12 @@ final class SessionPinning {
         ending = false;
         released = false;
         requestAt = now;
+        focusedAt = now;
+    }
+
+    void focusChanged(boolean focused, long now) {
+        if (!focused) focusedAt = -1;
+        else if (focusedAt < 0) focusedAt = now;
     }
 
     void release() {
@@ -36,6 +44,7 @@ final class SessionPinning {
     }
 
     Change observe(int state, boolean focused, long now) {
+        focusChanged(focused, now);
         boolean wasPinned = pinned;
         pinned = state != NONE;
         if (ending) {
@@ -59,7 +68,9 @@ final class SessionPinning {
             released = true;
             return Change.UNPINNED;
         }
-        if (pending && focused && now - requestAt >= SETTLE_MS) {
+        // Pinning starts asynchronously. Time spent reading Android's prompt is not
+        // time for its accepted state to settle after the app regains focus.
+        if (pending && focused && now - focusedAt >= SETTLE_MS) {
             pending = false;
             released = true;
             return Change.DECLINED;
