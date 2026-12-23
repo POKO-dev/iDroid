@@ -1,0 +1,20 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="stay_in_ios">停留在 iOS</string>
+    <string name="stay_in_ios_detail">减少安卓导航手势的干扰。向内滑动侧边条可打开控制面板。返回 iOS 时，安卓会询问是否固定 iDroid。</string>
+    <string name="session_title">会话控制</string>
+    <string name="session_active">已开启“停留在 iOS”。显示安卓控制栏即可退出此模式，iOS 会继续运行。</string>
+    <string name="session_inactive">保护已关闭，可以使用安卓导航。</string>
+    <string name="session_waiting">请在安卓中确认屏幕固定，以停留在 iOS。</string>
+    <string name="session_leaving">正在恢复安卓控制…</string>
+    <string name="session_not_pinned">屏幕固定未启动。可以在下方重试。</string>
+    <string name="session_unpin_android">请使用安卓的取消固定手势退出当前固定会话。</string>
+    <string name="session_show_android">显示安卓控制栏</string>
+    <string name="session_close">关闭</string>
+    <string name="session_handle_active">会话控制。已开启“停留在 iOS”。</string>
+    <string name="session_handle_inactive">会话控制。保护已关闭。</string>
+    <string name="session_handle_hint">向内滑动打开控制面板，长按可移动。</string>
+    <string name="session_move_up">上移侧边条</string>
+    <string name="session_move_down">下移侧边条</string>
+    <string name="session_move_side">将侧边条移至另一侧</string>
+</resources>

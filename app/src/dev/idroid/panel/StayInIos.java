@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.idroid.panel;
+
+import android.app.ActivityManager;
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.util.Collections;
+
+/** The iOS session's edge handle and its user-approved Android screen pinning. */
+final class StayInIos extends FrameLayout {
+    static final String PREF = "stay-in-ios";
+    private static final String RIGHT = "session-handle-right", POSITION = "session-handle-position";
+    private static final String SAVED = "stay-in-ios-state";
+    private static final long FADE_DELAY_MS = 5000, CHECK_DELAY_MS = 1000;
+    private static final float DIM_ALPHA = 0.35f;
+
+    private final MainActivity activity;
+    private final PanelView panel;
+    private final Ui ui;
+    private final SharedPreferences prefs;
+    private final ActivityManager manager;
+    private final Runnable changed;
+    private final Handle handle;
+    private final View shade;
+    private final ScrollView menu;
+    private final TextView status;
+    private final Button action;
+    private final Rect safe = new Rect();
+    private boolean enabled, resumed;
+    private final SessionPinning pin = new SessionPinning();
+    private boolean right;
+    private float position;
+    private int problem;
+
+    StayInIos(MainActivity activity, PanelView panel, View content, Bundle saved, Runnable changed) {
+        super(activity);
+        this.activity = activity;
+        this.panel = panel;
+        this.changed = changed;
+        ui = new Ui(activity);
+        prefs = activity.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        manager = activity.getSystemService(ActivityManager.class);
+        enabled = prefs.getBoolean(PREF, false);
+        right = prefs.getBoolean(RIGHT, true);
+        position = clamp(prefs.getFloat(POSITION, 0.35f));
+        Bundle state = saved == null ? null : saved.getBundle(SAVED);
+        if (state != null) {
+            pin.attempted = state.getBoolean("attempted");
+            pin.pending = state.getBoolean("pending");
+            pin.ending = state.getBoolean("ending");
+            pin.ownsPin = state.getBoolean("owns-pin");
+            pin.pinned = state.getBoolean("pinned");
+            pin.released = state.getBoolean("released");
+            pin.requestAt = state.getLong("request-at");
+        }
+        // A gesture belongs to either the handle or iOS, including its later fingers.
+        setMotionEventSplittingEnabled(false);
+        addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        shade = new View(activity);
+        shade.setBackgroundColor(ui.bg);
+        shade.setAlpha(0.25f);
+        shade.setVisibility(GONE);
+        shade.setOnClickListener(v -> closeMenu());
+        shade.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(shade, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        menu = new ScrollView(activity);
+        menu.setFillViewport(false);
+        menu.setBackground(ui.sheet(ui.dp(20)));
+        menu.setElevation(ui.dp(8));
+        menu.setVisibility(GONE);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(ui.dp(20), ui.dp(16), ui.dp(20), ui.dp(12));
+        TextView title = ui.label(body, activity.getString(R.string.session_title), 20, ui.textPrimary);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        status = ui.text(body, "", 14, ui.textSecondary, 8);
+        action = ui.button(body, "", v -> {
+            if (pin.pinned) leave();
+            else {
+                closeMenu();
+                request();
+            }
+        });
+        action.setSingleLine(false);
+        action.setLayoutParams(new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        Button close = ui.button(body, activity.getString(R.string.session_close), v -> closeMenu());
+        close.setSingleLine(false);
+        menu.addView(body);
+        addView(menu, new LayoutParams(ui.dp(320), LayoutParams.WRAP_CONTENT));
+
+        handle = new Handle();
+        addView(handle, new LayoutParams(ui.dp(32), ui.dp(72)));
+        handle.setVisibility(enabled ? VISIBLE : GONE);
+    }
+
+    private static float clamp(float n) {
+        return Float.isNaN(n) ? 0.35f : Math.max(0, Math.min(1, n));
+    }
+
+    void save(Bundle out) {
+        Bundle state = new Bundle();
+        state.putBoolean("attempted", pin.attempted);
+        state.putBoolean("pending", pin.pending);
+        state.putBoolean("ending", pin.ending);
+        state.putBoolean("owns-pin", pin.ownsPin);
+        state.putBoolean("pinned", pin.pinned);
+        state.putBoolean("released", pin.released);
+        state.putLong("request-at", pin.requestAt);
+        out.putBundle(SAVED, state);
+    }
+
+    void resume() {
+        resumed = true;
+        boolean now = prefs.getBoolean(PREF, false);
+        if (!now && pin.ownsPin) {
+            if (manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_NONE) {
+                pin.reset();
+            } else {
+                // Keep an exit reachable until Android has actually finished unpinning.
+                enabled = true;
+                if (!pin.ending) {
+                    if (stopPin()) pin.beginRelease(SystemClock.uptimeMillis());
+                    else problem = R.string.session_unpin_android;
+                }
+                refresh();
+                checkSoon();
+                changed.run();
+                return;
+            }
+        }
+        if (now != enabled) {
+            enabled = now;
+            pin.reset();
+            problem = 0;
+        }
+        refresh();
+        checkSoon();
+        handle.wake();
+    }
+
+    void pause() {
+        resumed = false;
+        removeCallbacks(check);
+        closeMenu();
+        handle.cancelGesture();
+        handle.rest();
+    }
+
+    void focusChanged(boolean focused) {
+        if (focused && resumed) {
+            handle.wake();
+            checkSoon();
+        } else if (!focused) {
+            handle.cancelGesture();
+            handle.rest();
+        }
+    }
+
+    void modeChanged() {
+        refresh();
+        checkSoon();
+    }
+
+    boolean showAndroidBars() {
+        return enabled && pin.released;
+    }
+
+    boolean protecting() {
+        return enabled && !pin.released;
+    }
+
+    private boolean available() {
+        return resumed && !activity.isFinishing() && !activity.isDestroyed()
+                && !activity.isInPictureInPictureMode() && !activity.isInMultiWindowMode();
+    }
+
+    private void checkSoon() {
+        removeCallbacks(check);
+        if (enabled && resumed) post(check);
+    }
+
+    private final Runnable check = new Runnable() {
+        @Override public void run() {
+            if (!enabled || !resumed) return;
+            SessionPinning.Change result = pin.observe(manager.getLockTaskModeState(),
+                    activity.hasWindowFocus(), SystemClock.uptimeMillis());
+            if (result == SessionPinning.Change.CONFIRMED) {
+                problem = 0;
+            } else if (result == SessionPinning.Change.UNPINNED) {
+                // A system unpin is deliberate too: do not immediately ask to pin again.
+                problem = 0;
+                if (!prefs.getBoolean(PREF, false)) {
+                    enabled = false;
+                    pin.reset();
+                }
+                changed.run();
+            } else if (result == SessionPinning.Change.DECLINED) {
+                problem = R.string.session_not_pinned;
+                changed.run();
+                openMenu();
+            } else if (result == SessionPinning.Change.EXIT_FAILED) {
+                problem = R.string.session_unpin_android;
+                changed.run();
+                openMenu();
+            }
+            refresh();
+            if (!pin.attempted && !pin.released && available() && activity.hasWindowFocus()) request();
+            removeCallbacks(this);
+            if (enabled && resumed) postDelayed(this, CHECK_DELAY_MS);
+        }
+    };
+
+    private void request() {
+        if (!enabled || !available() || !activity.hasWindowFocus()) return;
+        KeyguardManager keyguard = activity.getSystemService(KeyguardManager.class);
+        if (keyguard != null && keyguard.isKeyguardLocked()) return;
+        pin.attempted = true;
+        pin.released = false;
+        problem = 0;
+        int state = manager.getLockTaskModeState();
+        if (state != ActivityManager.LOCK_TASK_MODE_NONE) {
+            pin.pinned = true;
+            refresh();
+            changed.run();
+            return;
+        }
+        panel.cancelTouches();
+        pin.request(SystemClock.uptimeMillis());
+        try {
+            // Android shows its own confirmation; the app never answers it for the user.
+            activity.startLockTask();
+        } catch (IllegalStateException | SecurityException e) {
+            pin.pending = false;
+            pin.released = true;
+            problem = R.string.session_not_pinned;
+            android.util.Log.w("iDroid", "Screen pinning unavailable", e);
+        }
+        refresh();
+        changed.run();
+        checkSoon();
+    }
+
+    private boolean stopPin() {
+        if (!pin.ownsPin) return manager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_NONE;
+        try {
+            // Do not stop a task controlled by a device administrator or another owner.
+            int state = manager.getLockTaskModeState();
+            if (state == ActivityManager.LOCK_TASK_MODE_PINNED) {
+                activity.stopLockTask();
+                return true;  // Android may finish the transition after this call returns.
+            }
+            if (state == ActivityManager.LOCK_TASK_MODE_NONE) {
+                pin.ownsPin = false;
+                return true;
+            }
+            return false;
+        } catch (IllegalStateException | SecurityException e) {
+            android.util.Log.w("iDroid", "Could not stop screen pinning", e);
+            return false;
+        }
+    }
+
+    private void leave() {
+        if (!stopPin()) {
+            problem = R.string.session_unpin_android;
+            refresh();
+            return;
+        }
+        pin.beginRelease(SystemClock.uptimeMillis());
+        problem = 0;
+        closeMenu();
+        changed.run();
+    }
+
+    private void refresh() {
+        boolean visible = enabled && available();
+        handle.setVisibility(visible ? VISIBLE : GONE);
+        if (!visible) {
+            closeMenu();
+            handle.cancelGesture();
+            handle.rest();
+        }
+        int message = problem != 0 ? problem : pin.ending ? R.string.session_leaving : pin.pending ? R.string.session_waiting
+                : pin.pinned ? R.string.session_active : R.string.session_inactive;
+        status.setText(message);
+        action.setText(pin.pinned ? R.string.session_show_android : R.string.stay_in_ios);
+        action.setEnabled(!pin.pending && !pin.ending);
+        handle.setContentDescription(activity.getString(pin.pinned
+                ? R.string.session_handle_active : R.string.session_handle_inactive));
+        if (Build.VERSION.SDK_INT >= 29) handle.updateExclusion();
+        panel.reserveSessionGestureSpace(visible && !right ? handle.getMeasuredHeight() : 0);
+    }
+
+    private void openMenu() {
+        if (!enabled || !available()) return;
+        panel.cancelTouches();
+        getChildAt(0).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        shade.setVisibility(VISIBLE);
+        menu.setVisibility(VISIBLE);
+        handle.wake();
+        refresh();
+        requestLayout();
+        action.requestFocus();
+        menu.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
+    }
+
+    boolean menuOpen() {
+        return menu.getVisibility() == VISIBLE;
+    }
+
+    boolean closeMenu() {
+        if (!menuOpen()) return false;
+        shade.setVisibility(GONE);
+        menu.setVisibility(GONE);
+        getChildAt(0).setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        handle.wake();
+        return true;
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(check);
+        handle.cancelGesture();
+        handle.rest();
+        panel.reserveSessionGestureSpace(0);
+        super.onDetachedFromWindow();
+    }
+
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Insets bars = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            android.graphics.Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+            safe.set(bars.left, bars.top, bars.right, Math.max(bars.bottom, keyboard.bottom));
+        } else {
+            safe.set(insets.getStableInsetLeft(), insets.getStableInsetTop(),
+                    insets.getStableInsetRight(), insets.getStableInsetBottom());
+            if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                android.view.DisplayCutout cutout = insets.getDisplayCutout();
+                safe.left = Math.max(safe.left, cutout.getSafeInsetLeft());
+                safe.top = Math.max(safe.top, cutout.getSafeInsetTop());
+                safe.right = Math.max(safe.right, cutout.getSafeInsetRight());
+                safe.bottom = Math.max(safe.bottom, cutout.getSafeInsetBottom());
+            }
+        }
+        requestLayout();
+        return super.onApplyWindowInsets(insets);
+    }
+
+    @Override protected void onMeasure(int widthSpec, int heightSpec) {
+        super.onMeasure(widthSpec, heightSpec);
+        int width = Math.max(0, getMeasuredWidth() - safe.left - safe.right - ui.dp(64));
+        int height = Math.max(0, getMeasuredHeight() - safe.top - safe.bottom - ui.dp(32));
+        menu.measure(MeasureSpec.makeMeasureSpec(Math.min(ui.dp(320), width), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST));
+    }
+
+    private int handleTop() {
+        return safe.top + ui.dp(24);
+    }
+
+    private int handleTravel() {
+        return Math.max(0, getHeight() - safe.bottom - ui.dp(24) - handle.getMeasuredHeight() - handleTop());
+    }
+
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        int x = right ? getWidth() - safe.right - handle.getMeasuredWidth() : safe.left;
+        int y = handleTop() + Math.round(position * handleTravel());
+        handle.layout(x, y, x + handle.getMeasuredWidth(), y + handle.getMeasuredHeight());
+        int menuX = right ? x - ui.dp(8) - menu.getMeasuredWidth() : x + handle.getMeasuredWidth() + ui.dp(8);
+        int menuY = Math.max(safe.top + ui.dp(16), Math.min(y,
+                getHeight() - safe.bottom - ui.dp(16) - menu.getMeasuredHeight()));
+        menu.layout(menuX, menuY, menuX + menu.getMeasuredWidth(), menuY + menu.getMeasuredHeight());
+        if (Build.VERSION.SDK_INT >= 29) handle.updateExclusion();
+        panel.reserveSessionGestureSpace(handle.getVisibility() == VISIBLE && !right
+                ? handle.getMeasuredHeight() : 0);
+    }
+
+    private final class Handle extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+        private boolean touching, dragging, moved, cancelled, dimAtDown, wasRight;
+        private float downX, downY, wasPosition, dragOffset;
+
+        Handle() {
+            super(activity);
+            setFocusable(true);
+            setClickable(true);
+            setLongClickable(true);
+            setTooltipText(activity.getString(R.string.session_handle_hint));
+        }
+
+        private final Runnable fade = () -> {
+            if (!dragging && !menuOpen() && !isAccessibilityFocused() && !hasFocus())
+                animate().alpha(DIM_ALPHA).setDuration(250).start();
+        };
+
+        void wake() {
+            rest();
+            setAlpha(1);
+            if (resumed && getVisibility() == VISIBLE) postDelayed(fade, FADE_DELAY_MS);
+        }
+
+        void rest() {
+            removeCallbacks(fade);
+            animate().cancel();
+        }
+
+        private final Runnable hold = () -> performLongClick();
+
+        @Override public boolean performLongClick() {
+            if (!touching) return performAccessibilityAction(R.id.session_move_side, null);
+            if (menuOpen()) closeMenu();
+            dragging = true;
+            rest();
+            setAlpha(1);
+            int[] origin = new int[2];
+            StayInIos.this.getLocationOnScreen(origin);
+            dragOffset = downY - origin[1] - getTop();
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            return true;
+        }
+
+        @Override public boolean performClick() {
+            super.performClick();
+            openMenu();
+            return true;
+        }
+
+        void cancelGesture() {
+            removeCallbacks(hold);
+            if (dragging) {
+                right = wasRight;
+                position = wasPosition;
+                StayInIos.this.requestLayout();
+            }
+            dragging = false;
+            touching = false;
+            cancelled = true;
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    touching = true;
+                    dimAtDown = getAlpha() < 0.9f;
+                    downX = event.getRawX();
+                    downY = event.getRawY();
+                    wasRight = right;
+                    wasPosition = position;
+                    dragging = moved = cancelled = false;
+                    wake();
+                    postDelayed(hold, ViewConfiguration.getLongPressTimeout());
+                    return true;
+                case MotionEvent.ACTION_POINTER_DOWN:
+                    cancelGesture();
+                    wake();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (cancelled) return true;
+                    float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
+                    if (dragging) {
+                        int[] origin = new int[2];
+                        StayInIos.this.getLocationOnScreen(origin);
+                        right = event.getRawX() - origin[0] >= StayInIos.this.getWidth() / 2f;
+                        int travel = handleTravel();
+                        position = travel == 0 ? 0 : clamp((event.getRawY() - origin[1]
+                                - dragOffset - handleTop()) / travel);
+                        StayInIos.this.requestLayout();
+                    } else if (dx * dx + dy * dy > slop * slop) {
+                        moved = true;
+                        removeCallbacks(hold);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    removeCallbacks(hold);
+                    if (dragging) {
+                        prefs.edit().putBoolean(RIGHT, right).putFloat(POSITION, position).apply();
+                    } else if (!cancelled) {
+                        float inward = (right ? -1 : 1) * (event.getRawX() - downX);
+                        float vertical = Math.abs(event.getRawY() - downY);
+                        if ((moved && inward >= ui.dp(24) && inward > vertical) || (!moved && !dimAtDown))
+                            performClick();
+                    }
+                    dragging = false;
+                    touching = false;
+                    wake();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    cancelGesture();
+                    wake();
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float x = right ? getWidth() - ui.dp(7) : ui.dp(7);
+            float y = getHeight() / 2f;
+            paint.setColor(ui.bg);
+            canvas.drawRoundRect(x - ui.dp(3), y - ui.dp(25), x + ui.dp(3), y + ui.dp(25), ui.dp(3), ui.dp(3), paint);
+            paint.setColor(ui.textPrimary);
+            canvas.drawRoundRect(x - ui.dp(2), y - ui.dp(24), x + ui.dp(2), y + ui.dp(24), ui.dp(2), ui.dp(2), paint);
+        }
+
+        @android.annotation.TargetApi(29)
+        void updateExclusion() {
+            setSystemGestureExclusionRects(getVisibility() == VISIBLE
+                    ? Collections.singletonList(new Rect(0, 0, getWidth(), getHeight()))
+                    : Collections.emptyList());
+        }
+
+        @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                    AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, activity.getString(R.string.session_move_down)));
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                    AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, activity.getString(R.string.session_move_up)));
+            info.addAction(new AccessibilityNodeInfo.AccessibilityAction(
+                    R.id.session_move_side, activity.getString(R.string.session_move_side)));
+        }
+
+        @Override public boolean performAccessibilityAction(int action, Bundle args) {
+            if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) position = clamp(position + 0.1f);
+            else if (action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) position = clamp(position - 0.1f);
+            else if (action == R.id.session_move_side) right = !right;
+            else return super.performAccessibilityAction(action, args);
+            prefs.edit().putBoolean(RIGHT, right).putFloat(POSITION, position).apply();
+            StayInIos.this.requestLayout();
+            wake();
+            return true;
+        }
+
+        @Override protected void onFocusChanged(boolean gain, int direction, Rect previous) {
+            super.onFocusChanged(gain, direction, previous);
+            wake();
+        }
+    }
+}

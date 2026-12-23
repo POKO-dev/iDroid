@@ -113,6 +113,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final float RIM_MM = 5f;
     /** Android caps system back-gesture exclusion to 200 dp vertically per edge. */
     private static final float GESTURE_EXCLUSION_HEIGHT_DP = 200f;
+    private int sessionGestureSpace;
     private static final float GESTURE_EXCLUSION_WIDTH_DP = 48f;
     private static final long SPLASH_AFTER_MS = 300, SPLASH_FADE_MS = 500;
     /** How wide the robot is, of the panel. */
@@ -288,11 +289,19 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
     }
 
+    /** Leave room for a session handle on the left within Android's per-edge allowance. */
+    void reserveSessionGestureSpace(int pixels) {
+        if (pixels == sessionGestureSpace) return;
+        sessionGestureSpace = pixels;
+        exclusionActive = false;
+        if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
+    }
+
     /**
-     * Excludes the middle 200 dp of the left edge (Android's per-edge cap) from system Back
+     * Excludes the middle of the left edge (up to Android's 200 dp cap) from system Back
      * gestures while iOS is showing, and clears exclusions while iOS is unavailable so Android
-     * Back still exits the task during boot, sleep, or disconnect. The right edge is left to
-     * Android along its whole length: a back from it is iOS's Home (MainActivity), which a strip
+     * Back still exits the task during boot, sleep, or disconnect. Outside the session handle,
+     * the right edge is left to Android: a back from it is iOS's Home (MainActivity), which a strip
      * of the edge where it did nothing would make hard to find. That costs the few swipes iOS
      * apps take from the right edge (Safari's forward): they reached iOS in that strip alone
      * before, and reach it nowhere on the edge now.
@@ -312,7 +321,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         if (exclusionActive && width == exclusionWidth && height == exclusionHeight
                 && density == exclusionDensity) return;
         int exclW = Math.min(width / 2, (int) Math.ceil(GESTURE_EXCLUSION_WIDTH_DP * density));
-        int exclH = Math.min(height, (int) (GESTURE_EXCLUSION_HEIGHT_DP * density));
+        int exclH = Math.min(height, Math.max(0,
+                (int) (GESTURE_EXCLUSION_HEIGHT_DP * density) - sessionGestureSpace));
         if (exclW <= 0 || exclH <= 0) return;
         exclusionActive = true;
         exclusionWidth = width;

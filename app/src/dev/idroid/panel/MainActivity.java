@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private GuestQuickActions quickActions;
+    private StayInIos session;
     private HomeReady homeReady;
     private boolean watch;
     private boolean mac;
@@ -97,10 +98,14 @@ public final class MainActivity extends Activity {
         if (device.ios()) homeReady = new HomeReady(this, panel);
         if (watch) setContentView(withWatchCase(panel));
         else if (mac) setContentView(withMacControls(panel));
-        else if (device == Device.PAD) setContentView(panel.withZoomButton());
         else {
-            setContentView(panel);
-            if (hasPip(this)) panel.onLayout(this::updatePip);
+            View content = device == Device.PAD ? panel.withZoomButton() : panel;
+            session = new StayInIos(this, panel, content, savedInstanceState, () -> {
+                applyImmersiveMode();
+                updatePip();
+            });
+            setContentView(session);
+            if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
         }
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
@@ -131,6 +136,7 @@ public final class MainActivity extends Activity {
 
     /** A completed back with no left-edge gesture closes macOS IME, takes iOS Home, or leaves the app. */
     private void backWithoutGesture() {
+        if (session != null && session.closeMenu()) return;
         if (macControls != null && macControls.isKeyboardOpen()) {
             macControls.setKeyboardOpen(false);
             return;
@@ -153,6 +159,7 @@ public final class MainActivity extends Activity {
      * not known, so nothing is done rather than a Home that a swipe from the left did not ask for.
      */
     private void backUnseen() {
+        if (session != null && session.closeMenu()) return;
         if (mac || !panel.showsIos()) {
             backWithoutGesture();
             return;
@@ -191,7 +198,8 @@ public final class MainActivity extends Activity {
                     @Override
                     public void onBackStarted(BackEvent e) {
                         // The left edge alone is iOS's; macOS uses Android back directly.
-                        fromLeft = !mac && e.getSwipeEdge() == BackEvent.EDGE_LEFT;
+                        fromLeft = !mac && (session == null || !session.menuOpen())
+                                && e.getSwipeEdge() == BackEvent.EDGE_LEFT;
                         following = fromLeft && panel.backStart(e.getTouchX(), e.getTouchY());
                     }
 
@@ -210,6 +218,7 @@ public final class MainActivity extends Activity {
                     public void onBackInvoked() {
                         boolean wasFollowing = following, wasFromLeft = fromLeft;
                         following = fromLeft = false;
+                        if (session != null && session.closeMenu()) return;
                         if (wasFollowing) panel.backEnd(true);
                         // One from the left that iOS did not take is no Home either.
                         else if (!wasFromLeft || !panel.showsIos()) backWithoutGesture();
@@ -267,6 +276,7 @@ public final class MainActivity extends Activity {
         View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((v, insets) -> {
             if (hasWindowFocus() && !isInMultiWindowMode()
+                    && (session == null || !session.showAndroidBars())
                     && (insets.isVisible(WindowInsets.Type.statusBars())
                         || insets.isVisible(WindowInsets.Type.navigationBars()))
                     && !insets.isVisible(WindowInsets.Type.ime())) {
@@ -294,8 +304,26 @@ public final class MainActivity extends Activity {
         if (isFinishing() || isInPictureInPictureMode()) return;
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
+        if (session != null && session.showAndroidBars()) {
+            showSystemBars();
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 30) applyImmersiveApi30();
         else applyImmersiveLegacy();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void showSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_DEFAULT);
+                controller.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+        }
     }
 
     @android.annotation.TargetApi(30)
@@ -325,7 +353,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean wantsPip() {
-        return Device.current(this) == Device.PHONE && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+        return Device.current(this) == Device.PHONE && (session == null || !session.protecting())
+                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
     }
 
     // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
@@ -377,6 +406,7 @@ public final class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
         if (panel == null) return;
+        if (session != null) session.modeChanged();
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             panel.cancelTouches();
@@ -396,6 +426,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (session != null) session.resume();
         if (panel != null && !isInPictureInPictureMode()) openCameraLink();
         updatePip();
         WindowBrightness.apply(this);
@@ -405,6 +436,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        if (session != null) session.pause();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         pendingQuickActions = false;
@@ -415,6 +447,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        if (session != null) session.focusChanged(hasFocus);
         if (hasFocus) GuestClipboard.onPanelFocus(this);
         if (hasFocus) {
             WindowBrightness.apply(this);
@@ -427,6 +460,18 @@ public final class MainActivity extends Activity {
             View decor = getWindow().peekDecorView();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (session != null) session.save(out);
+    }
+
+    @Override
+    public void onMultiWindowModeChanged(boolean multi, android.content.res.Configuration config) {
+        super.onMultiWindowModeChanged(multi, config);
+        if (session != null) session.modeChanged();
     }
 
     @Override

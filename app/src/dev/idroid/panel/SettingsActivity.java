@@ -194,17 +194,23 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
-        if (Device.current(this) == Device.PHONE) {
+        if (current == Device.PHONE || current == Device.PAD) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
-            PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
-                    prefs.getInt(PhoneDisplay.SCALE, 3));
             LinearLayout screen = group(getString(R.string.phone_display));
-            row(screen, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
-                    v -> chooseDisplay(prefs, display, true));
-            row(screen, getString(R.string.phone_quality), display.scale + "× · " + display.mode(),
-                    v -> chooseDisplay(prefs, display, false));
-            // The default is worth knowing only while these still are; a choice just made says what it takes.
-            ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
+            if (current == Device.PHONE) {
+                PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
+                        prefs.getInt(PhoneDisplay.SCALE, 3));
+                row(screen, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
+                        v -> chooseDisplay(prefs, display, true));
+                row(screen, getString(R.string.phone_quality), display.scale + "× · " + display.mode(),
+                        v -> chooseDisplay(prefs, display, false));
+                // The default is worth knowing only while these still are; a choice just made says what it takes.
+                ui.footer(screen, hint != null ? hint : getString(R.string.display_next_boot));
+            }
+            android.content.SharedPreferences session = getSharedPreferences("panel", MODE_PRIVATE);
+            ui.switchRow(screen, getString(R.string.stay_in_ios), getString(R.string.stay_in_ios_detail),
+                    session.getBoolean(StayInIos.PREF, false),
+                    (button, checked) -> session.edit().putBoolean(StayInIos.PREF, checked).apply());
         }
         g = group(getString(R.string.panel_brightness));
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);

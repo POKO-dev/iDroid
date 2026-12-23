@@ -179,8 +179,16 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   from the right edge, or the back button, is iOS's Home: Android gives a back to the app on
   every phone, which it does not do with a swipe up from the bottom. Before Android 14 the
   edge is the one the panel saw the touch come down at before Android took it. The whole
-  right edge is Android's for this, so an iOS app's own swipe from that edge (Safari's
+  right edge outside the session handle is Android's for this, so an iOS app's own swipe from that edge (Safari's
   forward) does not reach it.
+- **Session controls (`StayInIos.java`).** Settings → Display offers **Stay in iOS** for
+  the iPhone and iPad. It requests Android screen pinning with the system's confirmation;
+  declining leaves protection off. Its side handle opens session controls, moves between
+  edges with a long press, and dims after five seconds without disappearing. Showing
+  Android controls stops pinning and leaves the guest running; focus changes do not re-pin
+  that session. A device-admin lock or a pin started elsewhere is left to Android to release.
+  `SessionPinning.java` tracks confirmation and exit separately from the saved preference;
+  `scripts/test-panel.sh` checks those transitions with a JDK, without a device or firmware.
 - **Motion sensors (`MotionSensors.java`).** Android's accelerometer, gyroscope and
   magnetometer, each turned on while iOS wants it (CMMotionManager's updates, through the
   sensors' HID services in `backboardd`) at the rate it asks for; samples go over the panel
