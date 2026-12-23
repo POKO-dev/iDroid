@@ -869,6 +869,8 @@ public final class SettingsActivity extends Activity {
         else if (titleRes == R.string.ipa_history) summaryRes = R.string.ipa_history_detail;
         else if (titleRes == R.string.nav_title) summaryRes = R.string.nav_detail;
         else if (titleRes == R.string.nav_button) summaryRes = R.string.nav_button_detail;
+        else if (titleRes == R.string.stay_in_ios) summaryRes = R.string.stay_in_ios_detail;
+        else if (titleRes == R.string.session_volume_exit) summaryRes = R.string.session_volume_exit_detail;
         else if (titleRes == R.string.clip_title) summaryRes = R.string.clip_detail;
         else if (titleRes == R.string.net_check) summaryRes = R.string.net_check_detail;
         else if (titleRes == R.string.settings_camera) summaryRes = R.string.settings_camera_detail;
