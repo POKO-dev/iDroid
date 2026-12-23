@@ -238,13 +238,8 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   the same exit. Task-scoped state survives activity recreation; Android remains the
   authority on pinning. Administrator locks are left to the device administrator.
   While active, Android bar and gesture-room preferences are temporarily suspended.
-  The guest viewport moves inside the reported top and bottom gesture zones, with
-  a 24 dp minimum margin when hidden bars report no space. This puts iOS's visible
-  Home indicator and top edge inside the app's touch area. Expanding the rim band
-  alone cannot recover gestures already cancelled by Android. The inset calculation
-  excludes the Android keyboard, and applies to both iPhone and iPad. Touch mapping
-  subtracts the space outside the panel before extending the rim band, so padding
-  is counted once. Taps keep their original coordinates.
+  iOS edge swipes include Android's reserved touch insets, so a swipe starting just
+  inside them still reaches the guest rim. Taps keep their original coordinates.
   Leaving the mode restores the saved bar and gesture-room preferences.
   `scripts/test-panel.sh` checks the state transitions without a device or firmware.
 - **Mac menus (`MacMenuBar.java`).** In either direct mode tap a menu title, then tap

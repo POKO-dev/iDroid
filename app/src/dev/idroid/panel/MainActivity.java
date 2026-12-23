@@ -823,7 +823,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean sessionTakesEdges() {
-        return session != null && session.guestTakesEdges();
+        return session != null && session.protecting() && !session.showAndroidBars()
+                && !isInMultiWindowMode() && !isInPictureInPictureMode();
     }
 
     /**
